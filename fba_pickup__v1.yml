@@ -1431,7 +1431,8 @@ paths:
                     сам запрос не ходит: с Amazon говорит только крон, раз
                     в минуту и по одному действию на задачу. Задача идёт до выбора
                     самого дешёвого варианта и останавливается в awaiting_confirmation;
-                    подтверждение — отдельный модуль, его здесь нет.
+                    «Подтвердить» — отдельный модуль FbaInboundConfirm со своим правом
+                    (D24), его здесь нет.
                     Живая попытка у Отправки одна: повторное или одновременное
                     нажатие возвращает её, а не заводит второй план в Amazon.
                     До запуска блока (D26) создавать задачи могут только сотрудники
@@ -1542,7 +1543,12 @@ paths:
                     упала, идёт заново, без слепого повтора операции с неясным
                     исходом (I9). Сроки годности в теле — те, что Amazon потребовал
                     отказом FBA_INB_0180: они дополняют и заменяют прежние у тех же
-                    SKU, а шаг плана создаёт новый план со следующей попыткой в имени."
+                    SKU, а шаг плана создаёт новый план со следующей попыткой в имени.
+                    В подтверждении (блок 5) «Повторить» склад никогда не подтверждает:
+                    из error сверки перед подтверждением он только повторяет сверку и
+                    при успехе возвращает задачу в awaiting_confirmation (I1); из
+                    error_after_confirmation — повторяет только упавший шаг после
+                    точки невозврата (I4)."
       parameters:
         - in: path
           name: id
@@ -2892,9 +2898,12 @@ components:
         - value
         - all
       description: "Шаг цепочки Amazon (context §7). Шаги после choose — подтверждение
-                    и его итог; в этой версии их ещё никто не ставит. windows — окна
-                    доставки между подтверждениями склада и перевозки: только если
-                    Amazon потребует их при UPS-партнёре (A3)."
+                    и его итог: placementConfirm — склад (его подтверждение — точка
+                    невозврата CRM, I4), transportConfirm — перевозка, result — поставки
+                    и коробки. windows CRM не ставит: UPS-партнёру окно доставки не нужно
+                    (preconditions пусты); если Amazon его потребует, подтверждение
+                    останавливается до точки невозврата с проблемой
+                    delivery_window_required."
       properties:
         value:
           type: string
@@ -2929,8 +2938,13 @@ components:
                     transferring — CRM ведёт задачу по шагам;
                     awaiting_confirmation — выбран самый дешёвый вариант, нужно
                     «Подтвердить»;
-                    confirming, confirmed, error_after_confirmation — подтверждение
-                    и его итог, в этой версии их ещё никто не ставит;
+                    confirming — нажали «Подтвердить», сверка прошла, CRM подтверждает
+                    склад и перевозку и читает поставки;
+                    confirmed — подтверждено: Отправка в 1063, поставки и коробки в
+                    shipments;
+                    error_after_confirmation — сбой после точки невозврата (или исход
+                    подтверждения склада неизвестен): только «Повторить» упавшего шага,
+                    отмены нет (I4, I5);
                     error — задача остановилась на проблеме, нужны «Повторить» или
                     «Отменить»;
                     cancelling — CRM отменяет план в Amazon;
@@ -2997,11 +3011,13 @@ components:
           example: "2026-11-24T14:06:10Z"
         wish:
           type: string
-          description: "Нажатая кнопка, которую крон ещё не исполнил; поля нет, если такой нет"
+          description: "Нажатая кнопка, которую крон ещё не исполнил; поля нет, если такой нет.
+                        confirm пишет «Подтвердить» модуля FbaInboundConfirm"
           enum:
             - retry
             - cancel
             - regenerate
+            - confirm
           example: cancel
         expirations:
           type: array
@@ -3030,6 +3046,26 @@ components:
           format: date-time
           description: "Последняя сверка плана с Amazon (I32); поля нет, если сверки не было"
           example: "2026-11-24T14:30:00Z"
+        confirmedBy:
+          type: integer
+          description: "employees.Id того, кто нажал «Подтвердить»; поля нет, пока не нажимали"
+          example: 15
+        confirmedAt:
+          type: string
+          format: date-time
+          description: "Когда нажали «Подтвердить», UTC; поля нет, пока не нажимали"
+          example: "2026-11-27T15:04:00Z"
+        shipments:
+          type: array
+          description: "Итог подтверждения (I22, I24): поставки Amazon с Shipment ID, складом
+                        и коробками; поля нет, пока поставки не прочитаны"
+          items:
+            $ref: '#/components/schemas/InboundPlanShipment'
+        boxesLinked:
+          type: boolean
+          description: "Каждой коробке Amazon нашлась коробка CRM (I24: связь пишется целиком
+                        или никак); поля нет, пока поставки не прочитаны"
+          example: true
         updatedAt:
           type: string
           format: date-time
@@ -3157,6 +3193,45 @@ components:
           type: number
           example: 16.43
 
+    InboundPlanShipment:
+      type: object
+      description: "Поставка подтверждённого плана (I22). Коробки CRM по поставкам при нескольких
+                    поставках раскладывает менеджер (D14)."
+      required:
+        - shipmentId
+        - boxes
+      properties:
+        shipmentId:
+          type: string
+          description: "Id поставки в плане Amazon"
+          example: "sh1234abcd-1234-abcd-5678-1234abcd5678"
+        shipmentConfirmationId:
+          type: string
+          description: "Shipment ID на этикетках, FBA…; поля нет, если Amazon его не дал"
+          example: "FBA19XV9WH2S"
+        warehouseId:
+          type: string
+          description: "Склад Amazon назначения"
+          example: "GEU2"
+        boxes:
+          type: array
+          items:
+            $ref: '#/components/schemas/InboundPlanShipmentBox'
+
+    InboundPlanShipmentBox:
+      type: object
+      required:
+        - boxId
+      properties:
+        boxId:
+          type: string
+          description: "Коробка Amazon — номер этикетки, Shipment ID плюс U00000n"
+          example: "FBA19XV9WH2SU000003"
+        parcelId:
+          type: string
+          description: "Коробка CRM (fba_parcels.Id), если коробки связались (boxesLinked)"
+          example: "722881"
+
     InboundPlanProblem:
       type: object
       required:
@@ -3176,7 +3251,15 @@ components:
                         отменён), options_expired (срок варианта истёк, I31),
                         plan_voided (план аннулирован вне CRM, I32), cancel_refused
                         (Amazon не отменил план).
-                        WARNING Amazon в warnings — с кодом amazon_warning.
+                        Подтверждение (блок 5): boxes_changed (коробки разошлись со
+                        снимком, I3), options_changed (Amazon сменил цену или перевозку
+                        выбранного варианта — «Запросить заново»), delivery_window_required
+                        (выбранная перевозка требует окна доставки — подтвердить в Send to
+                        Amazon или отменить), transport_unavailable (после подтверждения
+                        склада выбранной перевозки уже нет — выбрать её в Send to Amazon
+                        и «Повторить»).
+                        WARNING Amazon в warnings — с кодом amazon_warning; там же
+                        boxes_not_linked — коробки CRM и Amazon не сопоставились (I24).
                         Коды проверок перед передачей (I28) — shipment_status_not_1062,
                         shipment_has_id_shipment, shipment_has_no_parcels, parcel_empty,
                         position_qty_invalid, sku_not_resolved, parcel_measurements_missing,

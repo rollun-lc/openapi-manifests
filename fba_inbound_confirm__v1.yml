@@ -1,0 +1,132 @@
+openapi: 3.0.0
+info:
+  version: "1"
+  title: "FbaInboundConfirm"
+  description: "Кнопка «Подтвердить» передачи Отправки в Amazon (https://trello.com/c/hmdHHP69, блок Б5).
+                Отдельный модуль ради своего ресурса шлюза api-openapi-FbaInboundConfirm: подтверждать
+                могут только трое (D8, D17), и право проверяет ACL rollun-net (D21, D24). Остальная
+                передача — в FbaPickup, тег FbaInboundPlanTasks; задачу целиком читают там.
+                Команда только условно записывает пожелание confirm (I7). Склад и перевозку подтверждает
+                крон на ближайшем проходе после сверки с Amazon: план жив (I32), коробки не менялись (I3),
+                вариант не истёк (I31), цена и перевозка те же. Подтверждение склада — точка невозврата
+                CRM (I4): до неё к нему ведёт только эта кнопка, «Повторить» — никогда (I1).
+                До запуска подтверждение выключено (D26): без FBA_INBOUND_CONFIRM_ENABLED=1 команда
+                отвечает стопом inbound_confirm_off.
+                HTTP-коды — только 200 и 500, как в FbaPickup: стоп едет в messages[].text с level error."
+servers:
+  - url: http://rollun-crm/openapi/FbaInboundConfirm/v1
+  - url: https://rollun.net/api/openapi/FbaInboundConfirm/v1
+tags:
+  - name: FbaInboundPlanConfirmations
+paths:
+  "/fbaInboundPlanConfirmations":
+    post:
+      tags:
+        - FbaInboundPlanConfirmations
+      operationId: fbaInboundPlanConfirmationsCreatePost
+      description: "Кнопка «Подтвердить» у задачи в awaiting_confirmation. Пожелание пишется, только если
+                    другого пожелания нет и срок выбранного варианта не истёк; вместе с ним — кто нажал
+                    и когда. Повторное нажатие — успех с тем же ответом. Amazon команда не вызывает."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InboundPlanConfirmationRequest'
+      responses:
+        "200":
+          description: "Пожелание записано либо уже было. Стопы: inbound_confirm_off (подтверждение
+                        до запуска выключено), inbound_plans_off (передача выключена — крон задачи не ведёт),
+                        inbound_plan_task_not_found, inbound_plan_wish_not_allowed (задача не ждёт
+                        подтверждения либо нажата другая кнопка), inbound_plan_options_expired (срок
+                        варианта истёк — «Запросить заново»). При стопе по существующей задаче data —
+                        её состояние."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboundPlanConfirmationResponse'
+        "500":
+          description: "Ошибка обработки: employee_not_resolved либо непредвиденное исключение со свободным
+                        текстом."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    Message:
+      type: object
+      properties:
+        level:
+          type: string
+          enum:
+            - emergency
+            - alert
+            - critical
+            - error
+            - warning
+            - notice
+            - info
+        text:
+          type: string
+          description: "Машиночитаемый код стопа либо текст ошибки. Коды стопов: inbound_confirm_off,
+                        inbound_plans_off, inbound_plan_task_not_found, inbound_plan_wish_not_allowed,
+                        inbound_plan_options_expired; код 500 — employee_not_resolved."
+          example: "inbound_confirm_off"
+
+    ErrorResponse:
+      type: object
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Message"
+      description: "Message field is not required"
+
+    InboundPlanConfirmationRequest:
+      type: object
+      required:
+        - taskId
+      properties:
+        taskId:
+          type: string
+          description: "Id задачи передачи (FbaPickup, InboundPlanTask.id)"
+          example: "17"
+
+    InboundPlanConfirmationResponse:
+      allOf:
+        - $ref: '#/components/schemas/ErrorResponse'
+      type: object
+      properties:
+        data:
+          $ref: '#/components/schemas/InboundPlanConfirmation'
+
+    InboundPlanConfirmation:
+      type: object
+      description: "Состояние задачи после нажатия. Задачу целиком блок перечитывает из FbaPickup
+                    (GET /fbaInboundPlanTasks/{id}): форма задачи одна на оба модуля."
+      required:
+        - taskId
+        - status
+      properties:
+        taskId:
+          type: string
+          example: "17"
+        status:
+          type: string
+          description: "Состояние задачи, InboundPlanStatus.value FbaPickup"
+          example: awaiting_confirmation
+        wish:
+          type: string
+          description: "Нажатая кнопка, которую крон ещё не исполнил; поля нет, если такой нет"
+          example: confirm
+        confirmedBy:
+          type: integer
+          description: "employees.Id того, кто нажал «Подтвердить»; поля нет, пока не нажимали"
+          example: 15
+        confirmedAt:
+          type: string
+          format: date-time
+          description: "Когда нажали «Подтвердить», UTC; поля нет, пока не нажимали"
+          example: "2026-11-27T15:04:00Z"
