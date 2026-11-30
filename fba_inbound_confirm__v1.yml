@@ -44,8 +44,10 @@ paths:
                         inbound_plan_task_not_found, inbound_plan_wish_not_allowed (задача не ждёт
                         подтверждения либо нажата другая кнопка), inbound_plan_choice_changed (выбор задачи
                         уже не тот, что в диалоге, — перечитать задачу и решить заново),
-                        inbound_plan_options_expired (срок варианта истёк — «Запросить заново»). При стопе
-                        по существующей задаче data — её состояние."
+                        inbound_plan_options_expired (срок варианта истёк — «Запросить заново»). При стопах
+                        inbound_plan_wish_not_allowed, inbound_plan_choice_changed, inbound_plan_options_expired
+                        data — состояние задачи; при inbound_confirm_off и inbound_plans_off задача не читается
+                        и data нет."
           content:
             application/json:
               schema:
