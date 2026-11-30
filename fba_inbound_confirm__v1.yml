@@ -6,7 +6,8 @@ info:
                 Отдельный модуль ради своего ресурса шлюза api-openapi-FbaInboundConfirm: подтверждать
                 могут только трое (D8, D17), и право проверяет ACL rollun-net (D21, D24). Остальная
                 передача — в FbaPickup, тег FbaInboundPlanTasks; задачу целиком читают там.
-                Команда только условно записывает пожелание confirm (I7). Склад и перевозку подтверждает
+                Команда только условно записывает пожелание confirm (I7), и только если выбор задачи — тот,
+                что человек видел в диалоге: тот же вариант склада и та же сумма. Склад и перевозку подтверждает
                 крон на ближайшем проходе после сверки с Amazon: план жив (I32), коробки не менялись (I3),
                 вариант не истёк (I31), цена и перевозка те же. Подтверждение склада — точка невозврата
                 CRM (I4): до неё к нему ведёт только эта кнопка, «Повторить» — никогда (I1).
@@ -24,9 +25,12 @@ paths:
       tags:
         - FbaInboundPlanConfirmations
       operationId: fbaInboundPlanConfirmationsCreatePost
-      description: "Кнопка «Подтвердить» у задачи в awaiting_confirmation. Пожелание пишется, только если
-                    другого пожелания нет и срок выбранного варианта не истёк; вместе с ним — кто нажал
-                    и когда. Повторное нажатие — успех с тем же ответом. Amazon команда не вызывает."
+      description: "Кнопка «Подтвердить» у задачи в awaiting_confirmation. В запросе — вариант склада и
+                    сумма из диалога. Пожелание пишется, только если другого пожелания нет, выбор задачи
+                    тот же, что в диалоге, и срок выбранного варианта не истёк; вместе с ним — кто нажал
+                    и когда. Так деньги тратятся только на сумму, которую человек видел: экран в
+                    awaiting_confirmation не опрашивается, и пока он открыт, другой человек мог запросить
+                    варианты заново. Повторное нажатие — успех с тем же ответом. Amazon команда не вызывает."
       requestBody:
         required: true
         content:
@@ -38,9 +42,10 @@ paths:
           description: "Пожелание записано либо уже было. Стопы: inbound_confirm_off (подтверждение
                         до запуска выключено), inbound_plans_off (передача выключена — крон задачи не ведёт),
                         inbound_plan_task_not_found, inbound_plan_wish_not_allowed (задача не ждёт
-                        подтверждения либо нажата другая кнопка), inbound_plan_options_expired (срок
-                        варианта истёк — «Запросить заново»). При стопе по существующей задаче data —
-                        её состояние."
+                        подтверждения либо нажата другая кнопка), inbound_plan_choice_changed (выбор задачи
+                        уже не тот, что в диалоге, — перечитать задачу и решить заново),
+                        inbound_plan_options_expired (срок варианта истёк — «Запросить заново»). При стопе
+                        по существующей задаче data — её состояние."
           content:
             application/json:
               schema:
@@ -72,7 +77,8 @@ components:
           type: string
           description: "Машиночитаемый код стопа либо текст ошибки. Коды стопов: inbound_confirm_off,
                         inbound_plans_off, inbound_plan_task_not_found, inbound_plan_wish_not_allowed,
-                        inbound_plan_options_expired; код 500 — employee_not_resolved."
+                        inbound_plan_choice_changed, inbound_plan_options_expired; код 500 —
+                        employee_not_resolved."
           example: "inbound_confirm_off"
 
     ErrorResponse:
@@ -88,11 +94,23 @@ components:
       type: object
       required:
         - taskId
+        - placementOptionId
+        - total
       properties:
         taskId:
           type: string
           description: "Id задачи передачи (FbaPickup, InboundPlanTask.id)"
           example: "17"
+        placementOptionId:
+          type: string
+          description: "Вариант склада, показанный в диалоге (FbaPickup, InboundPlanChoice.placementOptionId).
+                        Другой у задачи — стоп inbound_plan_choice_changed."
+          example: "pl1234abcd-1234-abcd-5678-1234abcd5678"
+        total:
+          type: number
+          description: "Сумма, показанная в диалоге (FbaPickup, InboundPlanChoice.total), в валюте выбора.
+                        Отличается от суммы задачи больше чем на полцента — стоп inbound_plan_choice_changed."
+          example: 16.43
 
     InboundPlanConfirmationResponse:
       allOf:
