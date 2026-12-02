@@ -1,0 +1,172 @@
+openapi: 3.0.0
+info:
+  version: "1"
+  title: "FbaItemLabels"
+  description: "Prints Amazon FNSKU item labels. Proxies the synchronous SP-API Fulfillment Inbound 2024-03-20 operation createMarketplaceItemLabels and returns a signed link to the ready PDF."
+
+servers:
+  - url: http://amz-orders-ngx/openapi/FbaItemLabels/v1
+  - url: http://host.docker.internal:8280/openapi/FbaItemLabels/v1
+  - url: http://localhost:8280/openapi/FbaItemLabels/v1
+
+tags:
+  - name: ItemLabels
+    description: "Endpoints for printing FNSKU item labels"
+
+paths:
+  /itemLabels:
+    post:
+      tags:
+        - ItemLabels
+      summary: "Create a PDF with FNSKU item labels"
+      description: |
+        Takes a list of MLN (`msku` in Amazon terms) with quantities and returns a signed
+        S3 link to the PDF Amazon generated.
+
+        The print format is fixed on the server: `THERMAL_PRINTING`, 50.8 x 25.4 mm
+        (2" x 1" thermal roll), `localeCode` `en_US`. The client cannot choose it.
+
+        The link lives about 29 seconds (`X-Amz-Expires=29` in the S3 signature), so the
+        caller must follow it immediately. The endpoint is synchronous, nothing is cached
+        and nothing is created in the Amazon account - no inbound plan, no shipment.
+
+        ### Errors
+
+        Every failure is HTTP 500 with `messages[0].level = error`, and there are two
+        shapes of `messages[0].text`:
+
+        1. **Type level violation** - a field of the wrong type or outside the ranges
+           declared below (`quantity: 1.5`, `quantity: "many"`, `quantity: 0`, an msku
+           longer than 40 characters, a missing field) is rejected by the gateway before
+           the use case runs. That text carries **no machine code**, it reads
+           `Request validation failed. Details: ...` and names the field.
+        2. **Business stop** - what the schema cannot express is checked on the server and
+           the text starts with a machine code, then a human readable part:
+           - `empty_items` - `items` is empty (the array bounds live here, not in the schema)
+           - `too_many_items` - more than 100 lines
+           - `invalid_msku` - msku blank after trimming (`"  "` passes `minLength`), or
+             longer than 40 characters
+           - `duplicate_msku` - the same msku twice in one request; Amazon accepts one line
+             per MLN, and the caller - not this endpoint - decides how to collapse them
+           - `invalid_quantity` - quantity is not an integer in 1..10000; the schema
+             normally catches this first, the code is the server side backstop
+           - `amazon_error` - SP-API refused, followed by Amazon's own message
+           - `amazon_throttled` - SP-API answered 429; the 2 rps limit is spent, retry is
+             the caller's decision, this endpoint never retries by itself
+           - `no_document_returned` - SP-API answered 200 with no document
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ItemLabelsRequest"
+      responses:
+        "200":
+          description: "Link to the generated PDF"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemLabelsResult"
+        "500":
+          description: "An internal server error occurred."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+
+components:
+  schemas:
+    ItemLabelsRequest:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          description: "Lines to print. From 1 to 100 lines, one line per MLN."
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ItemLabelLine"
+
+    ItemLabelLine:
+      type: object
+      required:
+        - msku
+        - quantity
+      properties:
+        msku:
+          type: string
+          description: "MLN of the item. `msku` is the Amazon field name kept for the external contract."
+          minLength: 1
+          maxLength: 40
+          example: "NBFCCfba"
+        quantity:
+          type: integer
+          description: "How many labels to print for this MLN. Positive integer, Amazon caps it at 10000."
+          minimum: 1
+          maximum: 10000
+          example: 23
+
+    ItemLabelsResult:
+      allOf:
+        - $ref: "#/components/schemas/SuccessResult"
+      type: object
+      description: "Result of the item labels request."
+      properties:
+        data:
+          $ref: "#/components/schemas/ItemLabelsDocument"
+
+    ItemLabelsDocument:
+      type: object
+      required:
+        - url
+        - expiresAt
+      properties:
+        url:
+          type: string
+          format: uri
+          description: "Signed S3 link to the PDF. Expires within about 29 seconds."
+          example: "https://fba-api-marketplace-item-labels-na.s3.amazonaws.com/itemLabel-0000.pdf?X-Amz-Expires=29"
+        expiresAt:
+          type: string
+          format: date-time
+          description: "When the link expires, ISO-8601, as reported by Amazon."
+          example: "2026-09-02T13:13:04Z"
+
+    ErrorResult:
+      type: object
+      description: "Represents an error response, including detailed error messages."
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Message"
+
+    Message:
+      type: object
+      description: "Details about an error or informational message."
+      properties:
+        level:
+          type: string
+          description: "The severity level of the message."
+          enum: [emergency, alert, critical, error, warning, notice, info, debug]
+        type:
+          type: string
+          description: "The type of message. Defaults to LOGGER_MESSAGE if not specified."
+          enum: [UNDEFINED, LOGGER_MESSAGE]
+        text:
+          type: string
+          description: "A detailed description of the message."
+
+    SuccessResult:
+      allOf:
+        - $ref: "#/components/schemas/ErrorResult"
+      type: object
+      description: "Represents a successful response, optionally including additional data."
+      required:
+        - data
+      properties:
+        data:
+          type: object
+          description: "Response-specific data."
