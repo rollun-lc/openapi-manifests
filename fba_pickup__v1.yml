@@ -827,7 +827,10 @@ paths:
                     and units of an older one may still lie on the shelf.
                     Nothing is chosen here and nothing is printed: a packed line
                     gets its listing at BOX READY, a received one at the LABELS
-                    step. READ-ONLY, no identity needed."
+                    step. Every RID also says whether Amazon packs it on its own
+                    (packSeparately, hmdHHP69 D10 b): PACK warns when such an
+                    item shares a box with another one.
+                    READ-ONLY, no identity needed."
       requestBody:
         required: true
         content:
@@ -2723,6 +2726,7 @@ components:
       required:
         - rid
         - candidates
+        - packSeparately
       properties:
         rid:
           type: string
@@ -2734,6 +2738,17 @@ components:
                         the inventory nor the label history knows the RID"
           items:
             $ref: '#/components/schemas/MlnCandidate'
+        packSeparately:
+          type: boolean
+          description: "Amazon puts the item in a packing group of its own (an aerosol,
+                        a tyre): a box that holds it with any other item stops the
+                        hand-over to Amazon (hmdHHP69, D10). PACK shows a hint and
+                        blocks nothing. The list is the one CRM keeps in
+                        fba_inbound_separate_skus: the items of the real plans and
+                        every Seller SKU a plan of CRM has got in a smaller packing
+                        group since (D10 b). When the list cannot be read, false for
+                        every RID: the barcodes do not wait for a hint."
+          example: false
 
     ## Передача Отправки в Amazon — hmdHHP69, тег FbaInboundPlanTasks
     InboundPlanTaskCreateRequest:
