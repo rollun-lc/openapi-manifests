@@ -1,0 +1,290 @@
+openapi: 3.0.0
+info:
+  version: "1"
+  title: "EbayCompetitorSearch"
+  description: "Collects listings of eBay competitors by a list of 'seller + keywords' pairs. A list is a task: create it, poll its progress, read the listings."
+servers:
+  - url: http://ebay-nginx/openapi/EbayCompetitorSearch/v1
+  - url: https://rollun.net/api/openapi/EbayCompetitorSearch/v1
+tags:
+  - name: Task
+paths:
+  "/dashboard":
+    get:
+      tags: [Task]
+      summary: "Page for people: paste a list, start it, watch the progress"
+      responses:
+        "200":
+          description: "HTML page"
+          content:
+            text/html:
+              schema:
+                type: string
+  "/task":
+    get:
+      tags: [Task]
+      summary: "The latest 20 tasks of all users"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TaskSummary"
+                  messages:
+                    $ref: "#/components/schemas/Messages"
+    post:
+      tags: [Task]
+      summary: "Create a task and start it"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewTask"
+      responses:
+        "201":
+          description: "The task is created; the same idempotencyKey with the same list returns the task created before"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskResult"
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          description: "The idempotencyKey was already used for another list"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+  "/task/{id}":
+    get:
+      tags: [Task]
+      summary: "State and progress of a task and of each its line"
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskResult"
+        "404":
+          $ref: "#/components/responses/Error"
+  "/task/{id}/items":
+    get:
+      tags: [Task]
+      summary: "Listings of a task as they were when the task loaded them; available before the task ends"
+      parameters:
+        - $ref: "#/components/parameters/id"
+        - name: lineNo
+          in: query
+          description: "Only the listings of this line"
+          schema: {type: integer, minimum: 1}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 1000, default: 200}
+        - name: offset
+          in: query
+          description: "nextOffset of the previous page"
+          schema: {type: integer, minimum: 0, default: 0}
+        - name: aspects
+          in: query
+          description: "1 - add all item specifics (ebayAspects)"
+          schema: {type: string, enum: ["0", "1"], default: "0"}
+      responses:
+        "200":
+          description: "Success"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Item"
+                      nextOffset: {type: integer, nullable: true}
+                  messages:
+                    $ref: "#/components/schemas/Messages"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  "/task/{id}/cancel":
+    post:
+      tags: [Task]
+      summary: "Stop a task; the listings already saved stay"
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskResult"
+        "404":
+          $ref: "#/components/responses/Error"
+  "/task/{id}/retry":
+    post:
+      tags: [Task]
+      summary: "Continue a stopped task, repeat failed searches and failed listings"
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskResult"
+        "404":
+          $ref: "#/components/responses/Error"
+components:
+  parameters:
+    id:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, pattern: "^[0-9a-f]{32}$"}
+  responses:
+    Error:
+      description: "The request is refused, the reason is in messages"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResult"
+  schemas:
+    Search:
+      type: object
+      required: [competitor, keywords]
+      properties:
+        competitor: {type: string, maxLength: 64, description: "eBay seller name", example: "motoxoutlet"}
+        keywords: {type: string, maxLength: 100, example: "motorcycle tires"}
+    NewTask:
+      type: object
+      required: [searches]
+      properties:
+        searches:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/Search"
+        idempotencyKey: {type: string, maxLength: 128, description: "Repeating a request with the same key does not create a second task"}
+    Counters:
+      type: object
+      properties:
+        found: {type: integer}
+        saved: {type: integer}
+        created: {type: integer, description: "Saved listings that were not in the table before"}
+        updated: {type: integer}
+        skipped: {type: integer, description: "Auctions and listings that have already ended"}
+        failed: {type: integer}
+        processed: {type: integer, description: "saved + skipped + failed"}
+        percent: {type: integer, minimum: 0, maximum: 100}
+    Line:
+      allOf:
+        - $ref: "#/components/schemas/Search"
+        - $ref: "#/components/schemas/Counters"
+        - type: object
+          properties:
+            lineNo: {type: integer}
+            state: {type: string, enum: [queued, searching, loading, waiting, done, failed, cancelled]}
+            foreign: {type: integer, description: "Listings of other sellers in the answer of eBay, not saved"}
+            truncated: {type: boolean, description: "There are more than the 10 000 listings eBay gives per search"}
+            error: {type: string, nullable: true}
+            resumeAt: {type: string, format: date-time, nullable: true}
+            finishedAt: {type: string, format: date-time, nullable: true}
+    Task:
+      type: object
+      required: [id, timeout, stage, status]
+      properties:
+        id: {type: string}
+        timeout: {type: integer, description: "Seconds. A task may wait for the daily call limit of eBay"}
+        stage:
+          type: object
+          properties:
+            stage: {type: string, enum: [queued, searching, loading, waiting, finished, cancelled]}
+            all: {type: array, items: {type: string}}
+        status:
+          type: object
+          properties:
+            state: {type: string, enum: [pending, fulfilled, rejected]}
+            all: {type: array, items: {type: string}}
+        startTime: {type: string, format: date-time}
+        owner: {type: string}
+        progress:
+          allOf:
+            - $ref: "#/components/schemas/Counters"
+            - type: object
+              properties:
+                searches: {type: integer}
+                searchesFinished: {type: integer}
+        resumeAt: {type: string, format: date-time, nullable: true, description: "When a waiting task goes on by itself"}
+        searches:
+          type: array
+          items:
+            $ref: "#/components/schemas/Line"
+        result:
+          type: object
+          nullable: true
+          description: "null while the task is pending"
+          properties:
+            partial: {type: boolean, description: "Something failed, was stopped or did not fit the limit of eBay"}
+            failedSearches: {type: integer}
+    TaskSummary:
+      type: object
+      properties:
+        id: {type: string}
+        owner: {type: string}
+        startTime: {type: string, format: date-time}
+        searches: {type: integer}
+        active: {type: boolean}
+        cancelled: {type: boolean}
+        failedSearches: {type: integer}
+    Item:
+      type: object
+      properties:
+        lineNo: {type: integer}
+        searchCompetitor: {type: string}
+        searchKeywords: {type: string}
+        itemId: {type: string, description: "Full eBay id with the variation"}
+        state: {type: string, enum: [pending, saved, skipped, failed]}
+        isNew: {type: boolean, nullable: true}
+        error: {type: string, nullable: true}
+        listing:
+          type: object
+          nullable: true
+          description: "Fields of ebay_match__ebay_items: id, title, ebayBrand, ebayMpn, ebayPrice, unitsSold, competitor, categoryName, createdDate and others"
+    TaskResult:
+      type: object
+      properties:
+        data:
+          $ref: "#/components/schemas/Task"
+        messages:
+          $ref: "#/components/schemas/Messages"
+    ErrorResult:
+      type: object
+      properties:
+        data: {type: object, nullable: true}
+        messages:
+          $ref: "#/components/schemas/Messages"
+    Messages:
+      type: array
+      items:
+        type: object
+        properties:
+          level: {type: string}
+          type: {type: string}
+          text: {type: string}
