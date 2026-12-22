@@ -80,13 +80,13 @@ paths:
   "/task/{id}/items":
     get:
       tags: [Task]
-      summary: "Listings of a task as they were when the task loaded them; available before the task ends"
+      summary: "Listings of one line of a task, available before the task ends. They come from the common table with the latest state: a later run of the same seller takes its listings out of an earlier one"
       parameters:
         - $ref: "#/components/parameters/id"
         - name: lineNo
           in: query
-          description: "Only the listings of this line"
-          schema: {type: integer, minimum: 1}
+          description: "Number of the line, see searches of the task"
+          schema: {type: integer, minimum: 1, default: 1}
         - name: limit
           in: query
           schema: {type: integer, minimum: 1, maximum: 1000, default: 200}
@@ -255,18 +255,18 @@ components:
         failedSearches: {type: integer}
     Item:
       type: object
+      description: "Row of ebay_match__ebay_items"
       properties:
-        lineNo: {type: integer}
-        searchCompetitor: {type: string}
-        searchKeywords: {type: string}
-        itemId: {type: string, description: "Full eBay id with the variation"}
-        state: {type: string, enum: [pending, saved, skipped, failed]}
-        isNew: {type: boolean, nullable: true}
-        error: {type: string, nullable: true}
-        listing:
-          type: object
-          nullable: true
-          description: "Fields of ebay_match__ebay_items: id, title, ebayBrand, ebayMpn, ebayPrice, unitsSold, competitor, categoryName, createdDate and others"
+        id: {type: string, description: "eBay item number"}
+        title: {type: string, nullable: true}
+        ebayBrand: {type: string, nullable: true}
+        ebayMpn: {nullable: true, description: "String, or a list when the listing has several"}
+        ebayPrice: {type: string, nullable: true}
+        unitsSold: {type: integer, nullable: true}
+        competitor: {type: string, nullable: true}
+        categoryName: {type: string, nullable: true}
+        createdDate: {type: string, nullable: true}
+        updatedAt: {type: string}
     TaskResult:
       type: object
       properties:
