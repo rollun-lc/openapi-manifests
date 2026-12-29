@@ -3,11 +3,19 @@ info:
   version: "1"
   title: "FbaInboundPlans"
   description: |
-    Creates and drives Amazon FBA inbound plans. Every endpoint proxies one SP-API Fulfillment
-    Inbound 2024-03-20 operation: the path repeats Amazon's path under `/inbound/fba/2024-03-20`,
-    except `/prepDetails` (Amazon's `/items/prepDetails`), and the `operationId` is Amazon's
-    operation name. The module stores nothing and never waits:
-    the caller owns the order of the steps, the polling of operations and the paging.
+    Creates and drives Amazon FBA inbound plans and reads shipments by their `FBA...` number.
+    Every endpoint proxies one SP-API Fulfillment Inbound operation, and the `operationId` is
+    Amazon's operation name:
+
+    - `/prepDetails`, `/inboundPlans` and `/operations` - version 2024-03-20. The path repeats
+      Amazon's path under `/inbound/fba/2024-03-20`, except `/prepDetails` (Amazon's
+      `/items/prepDetails`).
+    - `/shipments` and `/shipmentItems` - version v0, reads only. The path repeats Amazon's path
+      under `/fba/inbound/v0`. Version 2024-03-20 reads a shipment only by the id of its plan,
+      and for a shipment made in Seller Central the caller has only its number.
+
+    The module stores nothing and never waits: the caller owns the order of the steps, the polling
+    of operations and the paging.
 
     ### Asynchronous operations
 
@@ -22,10 +30,16 @@ info:
     with the same parameters plus `paginationToken`; stop when `pagination` or its `nextToken`
     is null. Amazon decides the page size within `pageSize`.
 
+    The v0 lists carry the token in `data.payload.NextToken`: ask again with `QueryType=NEXT_TOKEN`
+    and `NextToken`, until the answer has no token. The contents of a shipment always come with a
+    token, even when the next page is empty.
+
     ### What the data means
 
     - `data` is Amazon's answer with Amazon's field names. A field Amazon does not send is null
-      or absent.
+      or absent. In particular a `QuantityReceived` that is null or absent is unknown, not zero.
+    - The v0 answers keep the shape of v0: the data lies in `payload`, the names start with a
+      capital letter.
     - Values Amazon may extend - statuses, carriers, prep types, problem codes - are plain
       strings in answers, not enums.
     - Dates are ISO-8601 strings exactly as Amazon sends them, with or without seconds.
@@ -48,17 +62,22 @@ info:
          and `-`
        - `invalid_mskus` - `mskus` of `GET /prepDetails` is empty, has an empty element or
          more than 100 MSKUs
-       - `missing_filter` - `GET /inboundPlans/{inboundPlanId}/transportationOptions` has
-         neither `placementOptionId` nor `shipmentId`
+       - `invalid_shipment_ids` - `ShipmentIdList` of `GET /shipments` has an empty element, an
+         element that is not an Amazon identifier or more than 50 numbers
+       - `missing_filter` - nothing to select by:
+         `GET /inboundPlans/{inboundPlanId}/transportationOptions` has neither
+         `placementOptionId` nor `shipmentId`, `GET /shipments` has none of `ShipmentIdList`,
+         `ShipmentStatusList`, `LastUpdatedAfter` and `NextToken`, `GET /shipmentItems` has
+         neither `LastUpdatedAfter` nor `NextToken`
        - `amazon_error` - Amazon refused the request with HTTP 4xx other than 429, so the
          operation did not run. The HTTP status and Amazon's messages follow, for example
          `amazon_error: [400] ERROR: DateTime value '2026-11-12T00:00:00Z' cannot be in the past.`
        - `amazon_throttled` - Amazon answered 429, the operation did not run. The endpoint
          never retries by itself.
        - `amazon_unavailable` - the outcome is unknown. Amazon answered 5xx, did not answer in
-         time, answered with an unreadable body or accepted a write without an `operationId`, or
-         the access token could not be obtained. A write operation may have run: read the state
-         before repeating it.
+         time, answered with an unreadable body, accepted a write without an `operationId` or
+         answered a v0 read without its list, or the access token could not be obtained. A write
+         operation may have run: read the state before repeating it.
 
     Any other text without a machine code - for example a `Response validation failed` of an
     answer Amazon sent in an unexpected shape - means the same as `amazon_unavailable`.
@@ -66,7 +85,8 @@ info:
     ### Rate limits
 
     Amazon limits every operation per seller account. A spent limit is `amazon_throttled`; the
-    endpoints neither queue nor retry, the caller paces its calls.
+    endpoints neither queue nor retry, the caller paces its calls. The usage plan of every v0 read
+    is 2 requests a second with a burst of 30.
 
     ### Access
 
@@ -86,6 +106,10 @@ tags:
     description: "Inbound plans and everything inside them: packing, placement, shipments, transportation, delivery windows"
   - name: Operations
     description: "Results of asynchronous operations"
+  - name: Shipments
+    description: "Status and contents of shipments by their number, v0"
+  - name: ShipmentItems
+    description: "Next pages of the contents of a shipment, v0"
 
 paths:
   /prepDetails:
@@ -1123,6 +1147,197 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
 
+  /shipments:
+    get:
+      tags:
+        - Shipments
+      operationId: getShipments
+      summary: "Read the statuses of shipments"
+      description: |
+        Proxies `GET /fba/inbound/v0/shipments` (`getShipments`).
+
+        `QueryType=SHIPMENT` selects by `ShipmentIdList`, by `ShipmentStatusList` or by both,
+        `DATE_RANGE` by the time of the last change, `NEXT_TOKEN` continues the previous answer.
+
+        A number Amazon does not know is simply missing from the answer; the others are answered.
+        Amazon puts at most 50 shipments on a page, so a list of up to 50 numbers comes whole.
+
+        Amazon sends no dates of the status changes. The address the shipment left from is not
+        passed on.
+      parameters:
+        - in: query
+          name: MarketplaceId
+          description: "The marketplace, `ATVPDKIKX0DER` for the US."
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 20
+            example: "ATVPDKIKX0DER"
+        - in: query
+          name: QueryType
+          description: "What the shipments are selected by."
+          required: true
+          schema:
+            type: string
+            enum:
+              - SHIPMENT
+              - DATE_RANGE
+              - NEXT_TOKEN
+            example: "SHIPMENT"
+        - in: query
+          name: ShipmentIdList
+          description: "Shipment numbers separated by commas, from 1 to 50. Blanks around a comma are dropped."
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            example: "FBA1B17H1SSL,FBA1B17J0R49"
+        - in: query
+          name: ShipmentStatusList
+          description: |
+            Statuses separated by commas: `WORKING`, `READY_TO_SHIP`, `SHIPPED`, `IN_TRANSIT`,
+            `DELIVERED`, `CHECKED_IN`, `RECEIVING`, `CLOSED`, `CANCELLED`, `DELETED`, `ERROR`.
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            example: "RECEIVING,CLOSED"
+        - in: query
+          name: LastUpdatedAfter
+          description: "Start of the period, ISO-8601. With `QueryType=DATE_RANGE`."
+          required: false
+          schema:
+            type: string
+            example: "2026-12-01T00:00:00Z"
+        - in: query
+          name: LastUpdatedBefore
+          description: "End of the period, ISO-8601. With `QueryType=DATE_RANGE`."
+          required: false
+          schema:
+            type: string
+            example: "2026-12-29T00:00:00Z"
+        - in: query
+          name: NextToken
+          description: "`data.payload.NextToken` of the previous answer. With `QueryType=NEXT_TOKEN`."
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: "One page of shipments."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetShipmentsResult"
+        "500":
+          description: "An error, see the shapes of `messages[0].text` in the API description."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+
+  /shipments/{shipmentId}/items:
+    get:
+      tags:
+        - Shipments
+      operationId: getShipmentItemsByShipmentId
+      summary: "Read the contents of a shipment"
+      description: |
+        Proxies `GET /fba/inbound/v0/shipments/{shipmentId}/items` (`getShipmentItemsByShipmentId`).
+
+        One line per SKU: `QuantityShipped` is what the shipment declared, `QuantityReceived` is
+        what Amazon has received by now. Amazon may change it after the shipment is `CLOSED` too.
+
+        The answer always has a `NextToken`: read `GET /shipmentItems` until there is none.
+        A number Amazon does not know is `amazon_error: [400]`.
+      parameters:
+        - in: path
+          name: shipmentId
+          description: "The number of the shipment, not the `sh...` id of version 2024-03-20."
+          required: true
+          schema:
+            type: string
+            example: "FBA1B17H1SSL"
+      responses:
+        "200":
+          description: "The first page of the contents."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetShipmentItemsResult"
+        "500":
+          description: "An error, see the shapes of `messages[0].text` in the API description."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+
+  /shipmentItems:
+    get:
+      tags:
+        - ShipmentItems
+      operationId: getShipmentItems
+      summary: "Read the next page of the contents of a shipment"
+      description: |
+        Proxies `GET /fba/inbound/v0/shipmentItems` (`getShipmentItems`).
+
+        `QueryType=NEXT_TOKEN` continues the answer of `GET /shipments/{shipmentId}/items`,
+        `DATE_RANGE` selects the lines of all shipments by the time of their last change.
+      parameters:
+        - in: query
+          name: MarketplaceId
+          description: "The marketplace, `ATVPDKIKX0DER` for the US."
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 20
+            example: "ATVPDKIKX0DER"
+        - in: query
+          name: QueryType
+          description: "What the lines are selected by."
+          required: true
+          schema:
+            type: string
+            enum:
+              - DATE_RANGE
+              - NEXT_TOKEN
+            example: "NEXT_TOKEN"
+        - in: query
+          name: LastUpdatedAfter
+          description: "Start of the period, ISO-8601. With `QueryType=DATE_RANGE`."
+          required: false
+          schema:
+            type: string
+            example: "2026-12-01T00:00:00Z"
+        - in: query
+          name: LastUpdatedBefore
+          description: "End of the period, ISO-8601. With `QueryType=DATE_RANGE`."
+          required: false
+          schema:
+            type: string
+            example: "2026-12-29T00:00:00Z"
+        - in: query
+          name: NextToken
+          description: "`data.payload.NextToken` of the previous answer. With `QueryType=NEXT_TOKEN`."
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: "One page of the contents."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetShipmentItemsResult"
+        "500":
+          description: "An error, see the shapes of `messages[0].text` in the API description."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+
 components:
   schemas:
     # ---------------------------------------------------------------- requests
@@ -1602,6 +1817,22 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/InboundOperationStatus"
+
+    GetShipmentsResult:
+      allOf:
+        - $ref: "#/components/schemas/SuccessResult"
+      type: object
+      properties:
+        data:
+          $ref: "#/components/schemas/ShipmentsAnswer"
+
+    GetShipmentItemsResult:
+      allOf:
+        - $ref: "#/components/schemas/SuccessResult"
+      type: object
+      properties:
+        data:
+          $ref: "#/components/schemas/ShipmentItemsAnswer"
 
     # ---------------------------------------------------------------- Amazon answers
 
@@ -2478,6 +2709,130 @@ components:
           type: string
           nullable: true
           example: "There's an input error with the resource 'X8LPVfba'."
+
+    # ---------------------------------------------------------------- Amazon answers, v0
+
+    ShipmentsAnswer:
+      type: object
+      properties:
+        payload:
+          $ref: "#/components/schemas/ShipmentsPayload"
+
+    ShipmentsPayload:
+      type: object
+      properties:
+        ShipmentData:
+          type: array
+          items:
+            $ref: "#/components/schemas/InboundShipmentInfo"
+        NextToken:
+          type: string
+          nullable: true
+          description: "Give it to `GET /shipments` with `QueryType=NEXT_TOKEN`."
+
+    InboundShipmentInfo:
+      type: object
+      description: "A shipment as Amazon sees it."
+      properties:
+        ShipmentId:
+          type: string
+          nullable: true
+          description: "The number of the shipment."
+          example: "FBA1B17H1SSL"
+        ShipmentName:
+          type: string
+          nullable: true
+          description: "Shipments of one plan carry the same time in the name."
+          example: "FBA STA (12/16/2026 15:44)-BFI9"
+        DestinationFulfillmentCenterId:
+          type: string
+          nullable: true
+          example: "BFI9"
+        ShipmentStatus:
+          type: string
+          nullable: true
+          description: |
+            `WORKING`, `READY_TO_SHIP`, `SHIPPED`, `IN_TRANSIT`, `DELIVERED`, `CHECKED_IN`,
+            `RECEIVING`, `CLOSED`, `CANCELLED`, `DELETED` or `ERROR`.
+          example: "CLOSED"
+        LabelPrepType:
+          type: string
+          nullable: true
+          example: "SELLER_LABEL"
+        BoxContentsSource:
+          type: string
+          nullable: true
+          example: "INTERACTIVE"
+
+    ShipmentItemsAnswer:
+      type: object
+      properties:
+        payload:
+          $ref: "#/components/schemas/ShipmentItemsPayload"
+
+    ShipmentItemsPayload:
+      type: object
+      properties:
+        ItemData:
+          type: array
+          items:
+            $ref: "#/components/schemas/InboundShipmentItem"
+        NextToken:
+          type: string
+          nullable: true
+          description: "Give it to `GET /shipmentItems` with `QueryType=NEXT_TOKEN`."
+
+    InboundShipmentItem:
+      type: object
+      description: "One SKU of a shipment."
+      properties:
+        ShipmentId:
+          type: string
+          nullable: true
+          example: "FBA19XTSJCL9"
+        SellerSKU:
+          type: string
+          nullable: true
+          example: "X6-4PAN-DYEX"
+        FulfillmentNetworkSKU:
+          type: string
+          nullable: true
+          description: "FNSKU."
+          example: "X002X8S7O9"
+        QuantityShipped:
+          type: integer
+          nullable: true
+          description: "Units the shipment declared."
+          example: 35
+        QuantityReceived:
+          type: integer
+          nullable: true
+          description: "Units Amazon has received. Null or absent when Amazon did not say: unknown, not zero."
+          example: 31
+        QuantityInCase:
+          type: integer
+          nullable: true
+          example: 0
+        ReleaseDate:
+          type: string
+          nullable: true
+          example: "2016-03-09"
+        PrepDetailsList:
+          type: array
+          items:
+            $ref: "#/components/schemas/InboundShipmentPrepDetails"
+
+    InboundShipmentPrepDetails:
+      type: object
+      properties:
+        PrepInstruction:
+          type: string
+          nullable: true
+          example: "Labeling"
+        PrepOwner:
+          type: string
+          nullable: true
+          example: "SELLER"
 
     # ---------------------------------------------------------------- common
 
